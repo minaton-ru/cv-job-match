@@ -421,7 +421,7 @@ class Discovery:
         try:
             listed = await adapter.fetch_listed_vacancies(source)
         except SourceFetchError as error:
-            logger.info("Source %s is suspect: %s", source.id, error)
+            logger.warning("Source %s is suspect: %s", source.id, error)
             return RunSummary(source.id, 0, (), str(error))
         previews = [
             await preview_vacancy(adapter, source, vacancy) for vacancy in listed[:PREVIEW_COUNT]
@@ -718,7 +718,7 @@ async def fetch_planned_descriptions(
         try:
             texts[vacancy_id] = await adapter.fetch_vacancy_description(source, by_id[vacancy_id])
         except SourceFetchError as error:
-            logger.info(
+            logger.warning(
                 "Description of Vacancy %s of Source %s failed: %s", vacancy_id, source.id, error
             )
     return texts
