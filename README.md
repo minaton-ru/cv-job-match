@@ -396,6 +396,10 @@ The file is rotated at 10 MB, and the three previous files are kept as `cv_job_m
 `.3`. Log files are excluded from Git. `serve` also writes every log to stderr, so Scrape Runs,
 Evaluation and Tailoring show up in the container output (`docker compose logs app`).
 
+Set `CV_JOB_MATCH_LOG_LEVEL=DEBUG` to include TCP and TLS connection events from
+`httpcore.connection` in the log file and, during `serve`, in the container output.
+At `INFO` or higher, these debug events are omitted from both.
+
 ## Deploy
 
 The service runs with Docker Compose: one app container, which runs `cv-job-match serve`, and
