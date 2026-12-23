@@ -4,7 +4,7 @@ import json
 import logging
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, StrictBool, model_validator
 
 from cv_job_match.adapters.common import (
     JsonItemsOptions,
@@ -118,9 +118,11 @@ class JsonListOptions(JsonRequestOptions, JsonItemsOptions):
 
     Attributes:
         pagination: Pagination settings, or ``None`` for a single page.
+        retry_connect_errors: Whether each GET page may retry connection failures.
     """
 
     pagination: PaginationOptions | None = None
+    retry_connect_errors: StrictBool = False
 
     @model_validator(mode="after")
     def check_pagination_param(self) -> Self:
@@ -305,8 +307,8 @@ def build_list_request(options: JsonListOptions, page_index: int) -> HttpRequest
         page_index: Zero-based index of the page; ignored without pagination.
 
     Returns:
-        The request. The page number or offset goes into the body for POST
-        and into the query parameters for GET.
+        The request with the list's retry setting. The page number or offset
+        goes into the body for POST and into the query parameters for GET.
     """
     params, body = format_query_params(options.params), options.body
     pagination = options.pagination
@@ -316,7 +318,13 @@ def build_list_request(options: JsonListOptions, page_index: int) -> HttpRequest
             body = {**(body or {}), pagination.param: value}
         else:
             params = {**params, pagination.param: str(value)}
-    return HttpRequest(url=options.url, method=options.method, params=params, body=body)
+    return HttpRequest(
+        url=options.url,
+        method=options.method,
+        params=params,
+        body=body,
+        retry_connect_errors=options.retry_connect_errors,
+    )
 
 
 def is_last_page(
