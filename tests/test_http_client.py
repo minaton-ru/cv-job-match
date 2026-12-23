@@ -1,3 +1,5 @@
+import asyncio
+import logging
 import ssl
 from pathlib import Path
 
@@ -7,7 +9,7 @@ import pytest
 from cv_job_match.exceptions import HttpClientSetupError, HttpRequestError
 from cv_job_match.http_client import (
     HttpRequest,
-    PoliteHttpClient,
+    HttpResponse,
     build_ssl_context,
     collect_extra_ca_hosts,
     compute_request_delay,
@@ -15,9 +17,12 @@ from cv_job_match.http_client import (
 )
 from cv_job_match.settings import Settings
 from cv_job_match.sources import SourcesConfig
-from tests.fakes import FakeTimer, FakeTransportFactory
+from tests.fakes import FakeTimer, FakeTransportFactory, build_polite_client
+
+logger = logging.getLogger(__name__)
 
 SYNTHETIC_ROOT_CA = Path(__file__).parent / "fixtures" / "synthetic_root_ca.pem"
+LIST_URL = "https://alpha.example/jobs"
 
 
 @pytest.mark.parametrize(
@@ -107,17 +112,6 @@ def test_collect_extra_ca_hosts_includes_only_configured_sources() -> None:
     assert collect_extra_ca_hosts(config) == {"api.rho.example", "jobs.rho.example"}
 
 
-def build_polite_client(
-    transports: FakeTransportFactory, timer: FakeTimer, **options: object
-) -> PoliteHttpClient:
-    return PoliteHttpClient(
-        create_transport=transports.create_transport,
-        read_clock=timer.read_clock,
-        wait_seconds=timer.wait_seconds,
-        **options,
-    )
-
-
 async def test_polite_client_sends_browser_user_agent() -> None:
     transports = FakeTransportFactory()
     client = build_polite_client(transports, FakeTimer())
@@ -194,14 +188,171 @@ async def test_polite_client_uses_extra_ca_only_for_configured_hosts() -> None:
     assert all(context.verify_mode == ssl.CERT_REQUIRED for context in contexts.values())
 
 
-async def test_polite_client_wraps_network_error(caplog: pytest.LogCaptureFixture) -> None:
-    transports = FakeTransportFactory(error=httpx.ConnectError("connection refused"))
-    client = build_polite_client(transports, FakeTimer())
+def build_connection_reset() -> httpx.ConnectError:
+    error = httpx.ConnectError("")
+    error.__cause__ = ConnectionResetError(104, "Connection reset by peer")
+    return error
 
-    with pytest.raises(HttpRequestError, match=r"GET https://alpha\.example/jobs failed"):
-        await client.send_request(HttpRequest(url="https://alpha.example/jobs"))
 
-    assert "connection refused" in caplog.text
+@pytest.mark.parametrize("waits", [[], [2.0], [2.0, 4.0]], ids=["first", "second", "third"])
+async def test_polite_client_retries_until_first_response(
+    waits: list[float], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="cv_job_match.http_client")
+    timer = FakeTimer()
+    expected = HttpResponse(200, "list page")
+    resets = [build_connection_reset() for _ in waits]
+    transports = FakeTransportFactory(outcomes=[*resets, expected])
+    client = build_polite_client(
+        transports,
+        timer,
+        extra_ca_hosts=frozenset({"alpha.example"}),
+        extra_ca_path=SYNTHETIC_ROOT_CA,
+    )
+    request = HttpRequest(
+        LIST_URL, params={"page": "7", "q": "private"}, retry_connect_errors=True
+    )
+
+    assert await client.send_request(request) == expected
+
+    attempts = len(waits) + 1
+    assert timer.waits == waits
+    assert len(transports.sent) == len(transports.created) == attempts
+    assert all(transport.closed for transport in transports.created)
+    for sent, context in transports.sent:
+        assert sent.method == "GET"
+        assert str(sent.url) == f"{LIST_URL}?page=7&q=private"
+        assert context is client.extra_ca_context
+    messages = [
+        (record.levelno, record.getMessage())
+        for record in caplog.records
+        if record.name == "cv_job_match.http_client"
+    ]
+    expected_logs = [
+        (
+            logging.WARNING,
+            f"ConnectError connecting to alpha.example, retrying attempt {n}/3 in {delay}s",
+        )
+        for n, delay in enumerate(waits, start=2)
+    ]
+    if waits:
+        expected_logs.append(
+            (logging.INFO, f"Connection to alpha.example recovered on attempt {attempts}/3")
+        )
+    assert messages == expected_logs
+
+
+async def test_polite_client_paces_each_retry() -> None:
+    transports = FakeTransportFactory(
+        outcomes=[build_connection_reset(), build_connection_reset()]
+    )
+    timer = FakeTimer()
+    client = build_polite_client(transports, timer, min_interval=5.0)
+
+    await client.send_request(HttpRequest(LIST_URL, retry_connect_errors=True))
+
+    assert timer.waits == [2.0, 3.0, 4.0, 1.0]
+
+
+@pytest.mark.parametrize(
+    ("error_type", "waits"),
+    [(httpx.ConnectError, [2.0, 4.0]), (httpx.ReadTimeout, [2.0])],
+)
+async def test_polite_client_reports_only_final_error(
+    error_type: type[httpx.HTTPError], waits: list[float], caplog: pytest.LogCaptureFixture
+) -> None:
+    final_error = error_type("last failure")
+    resets = [build_connection_reset() for _ in waits]
+    transports = FakeTransportFactory(outcomes=[*resets, final_error])
+    timer = FakeTimer()
+    client = build_polite_client(transports, timer)
+
+    with pytest.raises(HttpRequestError, match="last failure") as caught:
+        await client.send_request(HttpRequest(LIST_URL, retry_connect_errors=True))
+
+    assert caught.value.__cause__ is final_error
+    assert str(caught.value) == f"GET {LIST_URL} failed: {final_error!r}"
+    assert len(transports.sent) == len(waits) + 1
+    assert timer.waits == waits
+    assert [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR] == [
+        f"HTTP request error: {caught.value}"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("method", "enabled", "error_type"),
+    [
+        ("GET", False, httpx.ConnectError),
+        ("POST", True, httpx.ConnectError),
+        ("GET", True, httpx.ConnectTimeout),
+        ("GET", True, httpx.ReadError),
+    ],
+)
+async def test_polite_client_wraps_network_error_without_retry(
+    method: str, enabled: bool, error_type: type[httpx.HTTPError]
+) -> None:
+    error = error_type("connection refused")
+    transports = FakeTransportFactory(error=error)
+    timer = FakeTimer()
+    client = build_polite_client(transports, timer)
+
+    with pytest.raises(HttpRequestError, match="connection refused") as caught:
+        await client.send_request(
+            HttpRequest(LIST_URL, method=method, retry_connect_errors=enabled)
+        )
+
+    assert caught.value.__cause__ is error
+    assert len(transports.sent) == 1
+    assert timer.waits == []
+
+
+async def test_polite_client_stops_on_nested_certificate_error() -> None:
+    error = httpx.ConnectError("")
+    error.__cause__ = OSError()
+    error.__cause__.__context__ = ssl.SSLCertVerificationError()
+    transports = FakeTransportFactory(error=error)
+    timer = FakeTimer()
+    client = build_polite_client(transports, timer)
+
+    with pytest.raises(HttpRequestError, match="ConnectError") as caught:
+        await client.send_request(HttpRequest(LIST_URL, retry_connect_errors=True))
+
+    assert caught.value.__cause__ is error
+    assert len(transports.sent) == 1
+    assert timer.waits == []
+
+
+@pytest.mark.parametrize("status", [429, 503])
+async def test_polite_client_returns_http_error_without_retry(status: int) -> None:
+    response = HttpResponse(status, "unavailable")
+    transports = FakeTransportFactory(outcomes=[response])
+    timer = FakeTimer()
+    client = build_polite_client(transports, timer)
+
+    assert await client.send_request(HttpRequest(LIST_URL, retry_connect_errors=True)) == response
+    assert len(transports.sent) == 1
+    assert timer.waits == []
+
+
+async def test_polite_client_propagates_cancellation_during_backoff() -> None:
+    transports = FakeTransportFactory(error=build_connection_reset())
+
+    class FakeCancellingTimer(FakeTimer):
+        async def wait_seconds(self, seconds: float) -> None:
+            """Cancel the wait after checking that the transport was closed."""
+            assert transports.created[0].closed
+            await super().wait_seconds(seconds)
+            logger.debug("Simulating cancellation during %.1fs backoff", seconds)
+            raise asyncio.CancelledError("cancelled during backoff")
+
+    timer = FakeCancellingTimer()
+    client = build_polite_client(transports, timer)
+
+    with pytest.raises(asyncio.CancelledError, match="cancelled during backoff"):
+        await client.send_request(HttpRequest(LIST_URL, retry_connect_errors=True))
+
+    assert timer.waits == [2.0]
+    assert len(transports.sent) == 1
 
 
 async def test_polite_client_does_not_follow_redirects() -> None:

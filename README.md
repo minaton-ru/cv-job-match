@@ -66,6 +66,7 @@ with GET is rejected. Paths are dotted, such as `data.items` or `tags.0`.
     list:
       url: https://careers.example.com/api/jobs   # required
       method: POST                  # optional; GET (default) or POST
+      retry_connect_errors: false   # optional boolean, applies only to list GETs
       params: {q: python}           # optional query parameters
       body: {query: {text: python}} # optional, POST only; sent as JSON
       items_path: data.items        # required; '' when the response is the list itself
@@ -91,6 +92,18 @@ with GET is rejected. Paths are dotted, such as `data.items` or `tags.0`.
 `{id}` must appear in the detail `url`, or in a value of `params` or `body`, so a fixed
 description endpoint such as `https://careers.example.com/api/job-details` works with the ID in
 its body.
+
+To retry intermittent connection failures, set `retry_connect_errors: true` under the
+Source's existing `list` key. The default is `false`. Each GET page gets up to three attempts
+within one Scrape Run. The first attempt follows normal host pacing. After an
+`httpx.ConnectError`, the client waits 2 seconds before the second attempt and 4 seconds
+before the third. Each attempt also respects host pacing and the usual 30-second HTTPX
+timeouts. The scheduled backoff adds at most 6 seconds per page.
+
+Certificate verification failures, timeouts, read errors and cancellations stop the request
+immediately. Any HTTP response ends retries, including 429 and 5xx. Parsing errors, POST
+requests and detail requests never trigger retries. Other Sources on the same host keep
+their own settings.
 
 Pages are read one after another, and reading stops after the first page that is empty, holds
 fewer than `size` items, or brings the count up to the number at `total_path`. The pagination
@@ -399,6 +412,11 @@ Evaluation and Tailoring show up in the container output (`docker compose logs a
 Set `CV_JOB_MATCH_LOG_LEVEL=DEBUG` to include TCP and TLS connection events from
 `httpcore.connection` in the log file and, during `serve`, in the container output.
 At `INFO` or higher, these debug events are omitted from both.
+
+For list connection retries, each `WARNING` gives the host, exception class, next attempt
+number, attempt limit and delay. An `INFO` record identifies the attempt that restored the
+connection. The HTTP client logs a final request failure once at `ERROR`. Discovery records
+one Scrape Run even when several attempts were needed.
 
 ## Deploy
 

@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import ssl
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -22,9 +23,11 @@ from cv_job_match.evaluation import (
     WaitingVacancy,
 )
 from cv_job_match.exceptions import HttpRequestError, VacancyNotFoundError
-from cv_job_match.http_client import HttpRequest, HttpResponse
+from cv_job_match.http_client import HttpRequest, HttpResponse, PoliteHttpClient
 from cv_job_match.profile import ProfileSnapshot
 from cv_job_match.tailoring import ApplicationPack, ShortlistedVacancy
+
+logger = logging.getLogger(__name__)
 
 
 class FakeClock:
@@ -477,19 +480,31 @@ def build_fake_chat_model(*answers: AIMessage | str | Exception) -> FakeChatMode
     return FakeChatModel(messages=iter(answers))
 
 
+CannedAnswer = HttpResponse | Exception
+
+
 class FakeTransportFactory:
     """Builds fake httpx transports and logs every request they receive."""
 
-    def __init__(self, error: Exception | None = None, redirect_to: str | None = None) -> None:
+    def __init__(
+        self,
+        error: Exception | None = None,
+        redirect_to: str | None = None,
+        *,
+        outcomes: Sequence[CannedAnswer] = (),
+    ) -> None:
         """Create the factory.
 
         Args:
-            error: Error every transport raises instead of answering, if any.
-            redirect_to: URL every transport redirects to instead of answering, if any.
+            error: Error to raise when no outcomes remain.
+            redirect_to: Redirect target if no outcome or error is available.
+            outcomes: Responses and errors in request order across all transports.
         """
         self.error = error
+        self.outcomes = iter(outcomes)
         self.redirect_to = redirect_to
         self.sent: list[tuple[httpx.Request, ssl.SSLContext]] = []
+        self.created: list[FakeTransport] = []
 
     def create_transport(self, context: ssl.SSLContext) -> "FakeTransport":
         """Build a transport bound to a TLS context.
@@ -500,11 +515,13 @@ class FakeTransportFactory:
         Returns:
             A fake transport that logs into this factory.
         """
-        return FakeTransport(self, context)
+        transport = FakeTransport(self, context)
+        self.created.append(transport)
+        return transport
 
 
 class FakeTransport(httpx.AsyncBaseTransport):
-    """httpx transport that answers every request with ``200 ok`` or a redirect."""
+    """HTTPX transport that consumes the factory's shared sequence of outcomes."""
 
     def __init__(self, factory: FakeTransportFactory, context: ssl.SSLContext) -> None:
         """Create the transport.
@@ -515,6 +532,11 @@ class FakeTransport(httpx.AsyncBaseTransport):
         """
         self.factory = factory
         self.context = context
+        self.closed = False
+
+    async def aclose(self) -> None:
+        """Record that the client closed this transport."""
+        self.closed = True
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         """Log the request and answer it.
@@ -523,14 +545,18 @@ class FakeTransport(httpx.AsyncBaseTransport):
             request: The outgoing request.
 
         Returns:
-            A ``302`` to the factory's redirect URL, or a ``200`` with the body ``ok``.
+            The next canned response, a redirect or the default ``200 ok``.
 
         Raises:
-            Exception: The factory's error, when it has one.
+            Exception: The next canned error, if any.
         """
         self.factory.sent.append((request, self.context))
-        if self.factory.error is not None:
-            raise self.factory.error
+        outcome = next(self.factory.outcomes, self.factory.error)
+        if isinstance(outcome, Exception):
+            logger.debug("Simulating transport failure: %s", type(outcome).__name__)
+            raise outcome
+        if outcome is not None:
+            return httpx.Response(outcome.status_code, text=outcome.text, request=request)
         if self.factory.redirect_to is not None:
             return httpx.Response(
                 302, headers={"Location": self.factory.redirect_to}, request=request
@@ -568,7 +594,25 @@ class FakeTimer:
         self.now += seconds
 
 
-CannedAnswer = HttpResponse | Exception
+def build_polite_client(
+    transports: FakeTransportFactory, timer: FakeTimer, **options: object
+) -> PoliteHttpClient:
+    """Build a production client with fake transport and time.
+
+    Args:
+        transports: Factory that supplies outcomes and records requests.
+        timer: Clock that records waits without sleeping.
+        **options: Additional client settings.
+
+    Returns:
+        An isolated client for the test.
+    """
+    return PoliteHttpClient(
+        create_transport=transports.create_transport,
+        read_clock=timer.read_clock,
+        wait_seconds=timer.wait_seconds,
+        **options,
+    )
 
 
 class FakeHttpClient:

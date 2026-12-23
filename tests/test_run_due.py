@@ -3,6 +3,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import httpx
 import pytest
 
 from cv_job_match.app import App, Repositories, build_app
@@ -15,7 +16,10 @@ from tests.fakes import (
     FakeClock,
     FakeDiscoveryRepository,
     FakeHttpClient,
+    FakeTimer,
+    FakeTransportFactory,
     build_json_response,
+    build_polite_client,
 )
 from tests.sources_files import write_sources_yaml
 
@@ -147,6 +151,52 @@ async def test_run_due_records_first_run_as_baseline(tmp_path: Path) -> None:
 
     assert [(run.status, run.found_count) for run in report.runs] == [("baseline", 2)]
     assert list_vacancies(repository) == {"1": (None, True), "2": (None, True)}
+
+
+@pytest.mark.parametrize("recover", [True, False], ids=["recovered", "exhausted"])
+async def test_run_due_saves_one_run_after_per_page_retries(tmp_path: Path, recover: bool) -> None:
+    sources = f"""sources:
+  - id: alpha-backend
+    company: Alpha
+    technique: json_endpoint
+    list:
+      url: {ALPHA_LIST_URL}
+      items_path: items
+      id_field: id
+      retry_connect_errors: true
+      pagination: {{style: page, param: page}}
+"""
+    transports = FakeTransportFactory(
+        outcomes=[
+            httpx.ConnectError(""),
+            httpx.ConnectError(""),
+            build_list_response("1"),
+            httpx.ConnectError(""),
+            httpx.ConnectError(""),
+            build_list_response() if recover else httpx.ConnectError("last failure"),
+        ]
+    )
+    repository = FakeDiscoveryRepository()
+    app = build_app(
+        Settings(sources_path=write_sources_yaml(tmp_path, sources), _env_file=None),
+        repos=Repositories(discovery=repository),
+        http=build_polite_client(transports, FakeTimer()),
+        clock=FakeClock(START),
+    )
+
+    report = await app.discovery.run_due()
+
+    assert [r.url.params["page"] for r, _ in transports.sent] == ["1"] * 3 + ["2"] * 3
+    (run,) = report.runs
+    assert repository.runs == [run]
+    if recover:
+        assert run.status == "baseline"
+        assert run.error is None
+        assert list_vacancies(repository) == {"1": (None, True)}
+    else:
+        assert run.status == "suspect"
+        assert "last failure" in run.error
+        assert repository.vacancies == {}
 
 
 async def test_run_due_makes_first_successful_run_the_baseline_after_network_failure(

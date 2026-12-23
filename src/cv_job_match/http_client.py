@@ -12,7 +12,12 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from cv_job_match.constants import BROWSER_USER_AGENT, HTTP_TIMEOUT_S, MIN_REQUEST_INTERVAL_S
+from cv_job_match.constants import (
+    BROWSER_USER_AGENT,
+    CONNECT_RETRY_DELAYS_S,
+    HTTP_TIMEOUT_S,
+    MIN_REQUEST_INTERVAL_S,
+)
 from cv_job_match.exceptions import HttpClientSetupError, HttpRequestError
 from cv_job_match.settings import Settings
 from cv_job_match.sources import SourcesConfig
@@ -31,12 +36,14 @@ class HttpRequest:
         method: HTTP method.
         params: Query parameters.
         body: Body sent as JSON, or ``None`` for no body.
+        retry_connect_errors: Allow retries on GET connection failures. Off by default.
     """
 
     url: str
     method: str = "GET"
     params: Mapping[str, str] = field(default_factory=dict)
     body: Mapping[str, object] | None = None
+    retry_connect_errors: bool = False
 
 
 @dataclass(frozen=True)
@@ -153,6 +160,24 @@ def create_default_transport(context: ssl.SSLContext) -> httpx.AsyncBaseTranspor
     return httpx.AsyncHTTPTransport(verify=context)
 
 
+def _has_certificate_error(error: BaseException) -> bool:
+    """Check both explicit causes and implicit contexts for certificate failures."""
+    pending = [error]
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if isinstance(current, ssl.SSLCertVerificationError):
+            return True
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if current.__cause__ is not None:
+            pending.append(current.__cause__)
+        if current.__context__ is not None:
+            pending.append(current.__context__)
+    return False
+
+
 class PoliteHttpClient:
     """Production HTTP client that is gentle with careers sites.
 
@@ -196,7 +221,10 @@ class PoliteHttpClient:
         self.last_request_at: dict[str, float] = {}
 
     async def send_request(self, request: HttpRequest) -> HttpResponse:
-        """Wait for the host's turn, then send one request.
+        """Send a request with host pacing on every attempt.
+
+        Opted-in GET requests retry connection errors after 2 and 4 seconds.
+        Certificate verification failures and HTTP responses end retries.
 
         Args:
             request: The request to send.
@@ -208,7 +236,8 @@ class PoliteHttpClient:
             HttpRequestError: If no response was received.
         """
         host = urlsplit(request.url).hostname or ""
-        await self.wait_for_host_turn(host)
+        retry = request.retry_connect_errors and request.method == "GET"
+        max_attempts = 1 + len(CONNECT_RETRY_DELAYS_S) if retry else 1
         logger.debug(
             "Sending %s %s params=%s body=%s",
             request.method,
@@ -216,22 +245,48 @@ class PoliteHttpClient:
             dict(request.params),
             request.body,
         )
-        transport = self.create_transport(self.choose_ssl_context(host))
-        try:
-            async with httpx.AsyncClient(
-                transport=transport,
-                headers={"User-Agent": BROWSER_USER_AGENT},
-                timeout=HTTP_TIMEOUT_S,
-            ) as client:
-                response = await client.request(
-                    request.method, request.url, params=dict(request.params), json=request.body
+        attempt = 1
+        while True:
+            await self.wait_for_host_turn(host)
+            try:
+                response = await self._send_once(request, host)
+                break
+            except httpx.HTTPError as error:
+                if (
+                    attempt == max_attempts
+                    or not isinstance(error, httpx.ConnectError)
+                    or _has_certificate_error(error)
+                ):
+                    message = f"{request.method} {request.url} failed: {error!r}"
+                    logger.error("HTTP request error: %s", message)
+                    raise HttpRequestError(message) from error
+                delay = CONNECT_RETRY_DELAYS_S[attempt - 1]
+                attempt += 1
+                logger.warning(
+                    "%s connecting to %s, retrying attempt %d/%d in %.1fs",
+                    type(error).__name__,
+                    host,
+                    attempt,
+                    max_attempts,
+                    delay,
                 )
-        except httpx.HTTPError as error:
-            message = f"{request.method} {request.url} failed: {error!r}"
-            logger.error("HTTP request error: %s", message)
-            raise HttpRequestError(message) from error
+            await self.wait_seconds(delay)
+
+        if attempt > 1:
+            logger.info("Connection to %s recovered on attempt %d/%d", host, attempt, max_attempts)
         logger.debug("Received %d from %s", response.status_code, request.url)
         return HttpResponse(status_code=response.status_code, text=response.text)
+
+    async def _send_once(self, request: HttpRequest, host: str) -> httpx.Response:
+        transport = self.create_transport(self.choose_ssl_context(host))
+        async with httpx.AsyncClient(
+            transport=transport,
+            headers={"User-Agent": BROWSER_USER_AGENT},
+            timeout=HTTP_TIMEOUT_S,
+        ) as client:
+            return await client.request(
+                request.method, request.url, params=dict(request.params), json=request.body
+            )
 
     async def wait_for_host_turn(self, host: str) -> None:
         """Wait until a request to the host keeps to the minimum interval.
