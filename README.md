@@ -224,7 +224,7 @@ profile/
 
 ```yaml
 language: en                  # required; language of Application Packs
-score_threshold: 60           # optional, 0-100, default 60; lowest score that is sent
+score_threshold: 60           # optional, 0-100, default 60, minimum for a message with buttons
 preferences: [Remote work]    # optional lists of text, default empty
 excluded_roles: [Sales Manager]
 strengths: [Python]
@@ -314,8 +314,11 @@ the Profile's `prefilter` rules. Keywords and cities match as case-insensitive w
 `go` does not match "Google" and a plural such as `directors` needs a keyword of its own. Map
 the Source's city as a `city` field to use the `cities` rule. A missing, empty or
 whitespace-only title or city is not a mismatch and never filters a Vacancy out. A rejected
-Vacancy makes no AI call and sends no message; it is saved as filtered out with the reason and
-the Profile version, and it no longer waits. The Vacancy's language is not checked: set up each
+Vacancy makes no AI call. It is saved as filtered out with the reason and the Profile version,
+and it no longer waits. If the Pre-filter rejects any Vacancies during a tick, the bot sends
+a separate list with only each title and its rejection reason. A missing or blank title
+appears as `Untitled Vacancy`. These rejections do not count as Assessments.
+The Vacancy's language is not checked. Set up each
 Source so that it lists only Vacancies in the Profile's `language` (see
 [ADR 0005](docs/adr/0005-no-language-check-in-prefilter.md)).
 
@@ -329,6 +332,20 @@ through the `Notifier` with the Company, title, link, score, verdict, strengths,
 exclusions, and buttons to shortlist, mark as applied and dismiss it (see Decisions). The
 Assessment is saved before the message is sent, so a failed send is logged as an error, is not
 retried, and does not stop the tick.
+
+If any Vacancies scored below `score_threshold`, the Candidate gets one list for that tick.
+Each entry shows the title, the site's Vacancy ID, the original Source ID, the score, the
+verdict and any exclusions or gaps the model reported. The threshold appears at the top.
+The score determines which Vacancies appear in the list, regardless of verdict. Pre-filter
+rejections and failed Assessment attempts are excluded. If either list exceeds Telegram's
+4,096-character limit, the bot splits it into two text messages, using more only when
+needed. It keeps Vacancy entries together where possible.
+
+Every completed tick ends with the same summary in the log and in Telegram, even when no
+Sources were due. For example, an empty tick sends
+`Daily tick done: 0 Scrape Runs, 0 alerts, 0 Assessments`.
+The counts include only successfully sent suspect alerts and saved Assessments across all
+scores. The bot logs delivery failures for each list and the summary independently.
 
 The chat model is created from the `CV_JOB_MATCH_LLM_*` settings through any OpenAI-compatible
 API. Without a model or API key, `App.llm` is `None`. Evaluation needs a repository, a chat model

@@ -213,5 +213,8 @@ async def test_decided_vacancy_sends_no_message_after_revision_or_reopening(
     assert stored.assessment is None
     assert notifier.messages == [
         "Alpha Corp: Senior Python Developer v2\nno link\nScore 90, verdict: apply\n"
-        "Strengths: none\nGaps: none\nExclusions: none"
+        "Strengths: none\nGaps: none\nExclusions: none",
+        "Daily tick done: 1 Scrape Runs, 0 alerts, 1 Assessments",
+        "Daily tick done: 1 Scrape Runs, 0 alerts, 0 Assessments",
+        "Daily tick done: 1 Scrape Runs, 0 alerts, 0 Assessments",
     ]

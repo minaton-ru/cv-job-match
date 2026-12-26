@@ -1,4 +1,4 @@
-"""Evaluation: Pre-filter and AI Assessment of waiting Vacancies, and messages about good ones."""
+"""Pre-filter waiting Vacancies, assess them and report the results to the Candidate."""
 
 import logging
 from collections.abc import Mapping, Sequence
@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from cv_job_match.constants import (
     ASSESSMENT_INSTRUCTIONS,
     DECISION_BUTTON_LABELS,
+    TELEGRAM_MESSAGE_LIMIT,
     TITLE_FIELD,
 )
 from cv_job_match.exceptions import (
@@ -48,12 +49,14 @@ class WaitingVacancy:
 
     Attributes:
         key: Identity of the Vacancy.
+        source_id: ID of the Source that first recorded the Vacancy.
         fields: The latest known list fields, such as ``title`` and ``url``.
         description: The full description, or ``None`` when the Source has none.
         record_id: Stored row ID for buttons that cannot fit the site's ID.
     """
 
     key: VacancyKey
+    source_id: str
     fields: Mapping[str, str | None]
     description: str | None
     record_id: int | None = None
@@ -192,7 +195,7 @@ class Notifier(Protocol):
 
 
 class Evaluation:
-    """Assesses waiting Vacancies and tells the Candidate about good ones."""
+    """Assess waiting Vacancies and report matches, low scores and Pre-filter rejections."""
 
     def __init__(
         self,
@@ -222,7 +225,8 @@ class Evaluation:
 
         A Vacancy the Pre-filter rejects is saved as filtered out and makes no
         AI call. A failed AI call or invalid structured output is logged, and the
-        Vacancy keeps waiting for the next tick.
+        Vacancy keeps waiting for the next tick. Send separate lists of Pre-filter
+        rejections and scores below the Profile's threshold, omitting empty lists.
 
         Returns:
             The Assessments saved in this call.
@@ -231,11 +235,31 @@ class Evaluation:
             RepositoryNotConfiguredError: If the app has no Evaluation repository.
             DependencyNotConfiguredError: If the app has no chat model or notifier.
         """
-        repository, _, _ = self.require_dependencies()
+        repository, _, notifier = self.require_dependencies()
         waiting = await repository.load_waiting_vacancies()
         logger.info("Evaluating %d waiting Vacancies", len(waiting))
-        assessments = [await self.assess_waiting_vacancy(vacancy) for vacancy in waiting]
-        return [assessment for assessment in assessments if assessment is not None]
+        assessments = []
+        filtered_out = []
+        below_threshold = []
+        threshold = self.profile.criteria.score_threshold
+        for vacancy in waiting:
+            outcome = await self.assess_waiting_vacancy(vacancy)
+            if isinstance(outcome, PrefilterRejection):
+                filtered_out.append(f"{get_vacancy_title(vacancy)} — {outcome.reason}")
+            elif isinstance(outcome, Assessment):
+                assessments.append(outcome)
+                if outcome.result.score < threshold:
+                    below_threshold.append(format_low_score_entry(vacancy, outcome.result))
+        if filtered_out:
+            await send_evaluation_report(notifier, filtered_out, "Pre-filter")
+        if below_threshold:
+            await send_evaluation_report(
+                notifier,
+                below_threshold,
+                "low score",
+                heading=f"Vacancies below the score threshold of {threshold}",
+            )
+        return assessments
 
     async def evaluate_vacancy(self, key: VacancyKey) -> Assessment | None:
         """Assess one Vacancy if it is waiting to be assessed.
@@ -256,17 +280,20 @@ class Evaluation:
         if vacancy is None:
             logger.info("Vacancy %s of %s is not waiting", key.vacancy_id, key.company)
             return None
-        return await self.assess_waiting_vacancy(vacancy)
+        outcome = await self.assess_waiting_vacancy(vacancy)
+        return outcome if isinstance(outcome, Assessment) else None
 
-    async def assess_waiting_vacancy(self, vacancy: WaitingVacancy) -> Assessment | None:
+    async def assess_waiting_vacancy(
+        self, vacancy: WaitingVacancy
+    ) -> Assessment | PrefilterRejection | None:
         """Pre-filter and assess one waiting Vacancy, save the outcome and send a good match.
 
         Args:
             vacancy: The waiting Vacancy.
 
         Returns:
-            The saved Assessment, or ``None`` when the Pre-filter rejected the
-            Vacancy or the AI call or its output failed.
+            The saved Assessment or Pre-filter rejection, or ``None`` if the
+            AI call or its output failed.
 
         Raises:
             RepositoryNotConfiguredError: If the app has no Evaluation repository.
@@ -279,7 +306,7 @@ class Evaluation:
             rejection = PrefilterRejection(key, reason, self.profile.version, self.clock.now_utc())
             await repository.save_prefilter_rejection(rejection)
             logger.info("Filtered out Vacancy %s of %s: %s", key.vacancy_id, key.company, reason)
-            return None
+            return rejection
         try:
             result = await request_assessment(llm, self.profile, vacancy)
         except Exception as error:
@@ -323,6 +350,98 @@ class Evaluation:
                 logger.error("Evaluation has no %s", name)
                 raise DependencyNotConfiguredError(f"Evaluation needs a {name}")
         return self.repository, self.llm, self.notifier
+
+
+def get_vacancy_title(vacancy: WaitingVacancy) -> str:
+    """Get the title for a report without substituting an ID for missing text.
+
+    Args:
+        vacancy: The Vacancy to display.
+
+    Returns:
+        Its trimmed title or a placeholder when no title is available.
+    """
+    return (vacancy.fields.get(TITLE_FIELD) or "").strip() or "Untitled Vacancy"
+
+
+def format_low_score_entry(vacancy: WaitingVacancy, result: AssessmentResult) -> str:
+    """Describe one Vacancy that scored below the threshold.
+
+    Args:
+        vacancy: The assessed Vacancy.
+        result: Its Assessment result.
+
+    Returns:
+        The title, IDs, score, verdict and any exclusions and gaps.
+    """
+    lines = [
+        get_vacancy_title(vacancy),
+        f"Vacancy ID: {vacancy.key.vacancy_id} · Source ID: {vacancy.source_id}",
+        f"Score {result.score}, verdict: {result.verdict}",
+    ]
+    if result.exclusions:
+        lines.append(f"Exclusions: {join_items(result.exclusions)}")
+    if result.gaps:
+        lines.append(f"Gaps: {join_items(result.gaps)}")
+    return "\n".join(lines)
+
+
+def build_report_messages(entries: Sequence[str], heading: str = "") -> list[str]:
+    """Split the report into as few messages as possible, preferring whole Vacancies.
+
+    Args:
+        entries: Formatted Vacancies from this batch.
+        heading: Optional heading for the first message.
+
+    Returns:
+        Text messages in delivery order, each within Telegram's limit.
+    """
+    prefix = f"{heading}\n\n" if heading else ""
+    text = prefix + "\n\n".join(entries)
+    limit = TELEGRAM_MESSAGE_LIMIT
+    messages = []
+    start = 0
+    while len(text) - start > limit:
+        # Leave enough space in the remaining messages without splitting off the heading.
+        remaining_messages = (len(text) - start - 1) // limit
+        earliest = len(text) - remaining_messages * limit
+        end = start + limit
+        for separator in ("\n\n", "\n", " "):
+            minimum = max(len(prefix), start + 1, earliest - len(separator))
+            boundary = text.rfind(separator, minimum, end + len(separator))
+            if boundary != -1:
+                end = boundary
+                break
+        messages.append(text[start:end])
+        start = end
+        while start < len(text) and text[start].isspace():
+            start += 1
+    if start < len(text):
+        messages.append(text[start:])
+    return messages
+
+
+async def send_evaluation_report(
+    notifier: Notifier, entries: Sequence[str], name: str, *, heading: str = ""
+) -> None:
+    """Send one Evaluation report as text, logging each failed send independently.
+
+    Args:
+        notifier: Sends messages to the Candidate.
+        entries: Formatted Vacancies from this batch.
+        name: Report name for logging.
+        heading: Optional heading for the first message.
+    """
+    messages = build_report_messages(entries, heading)
+    for part, text in enumerate(messages, start=1):
+        try:
+            await notifier.send_message(text)
+        except Exception:
+            logger.exception(
+                "Could not send the %s report part %d of %d", name, part, len(messages)
+            )
+            continue
+        logger.info("Sent %s report part %d of %d", name, part, len(messages))
 
 
 async def send_assessment_message(

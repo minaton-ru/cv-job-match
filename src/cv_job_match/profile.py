@@ -43,7 +43,7 @@ class ProfileCriteria(BaseModel):
 
     Attributes:
         language: The language of Application Packs; Vacancies are assumed to be in it.
-        score_threshold: Lowest Assessment score that reaches the Candidate.
+        score_threshold: Lowest Assessment score for an individual message with buttons.
         preferences: What the Candidate prefers in a job.
         excluded_roles: Roles the Candidate never wants.
         strengths: The Candidate's strengths.

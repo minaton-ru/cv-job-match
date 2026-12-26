@@ -192,7 +192,13 @@ class FakeDiscoveryRepository:
         """
         await asyncio.sleep(0)
         return [
-            WaitingVacancy(VacancyKey(*key), dict(stored.fields), stored.record.description, index)
+            WaitingVacancy(
+                VacancyKey(*key),
+                stored.source_id,
+                dict(stored.fields),
+                stored.record.description,
+                index,
+            )
             for index, (key, stored) in enumerate(self.vacancies.items(), start=1)
             if not stored.record.is_baseline
             and not stored.is_closed

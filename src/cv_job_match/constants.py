@@ -35,6 +35,7 @@ CITY_FIELD = "city"
 RESUME_FILE_NAME = "resume.md"
 CRITERIA_FILE_NAME = "criteria.yaml"
 DEFAULT_SCORE_THRESHOLD = 60
+TELEGRAM_MESSAGE_LIMIT = 4096
 
 ALLOWED_STATUS_CHANGES = {
     "new": frozenset({"shortlisted", "applied", "dismissed"}),

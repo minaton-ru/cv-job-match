@@ -7,7 +7,7 @@ from langchain_core.messages import AIMessage
 from langchain_openai import ChatOpenAI
 
 from cv_job_match.app import App, Repositories, build_app
-from cv_job_match.evaluation import DecisionButton, VacancyKey
+from cv_job_match.evaluation import DecisionButton, VacancyKey, build_report_messages
 from cv_job_match.exceptions import DependencyNotConfiguredError, RepositoryNotConfiguredError
 from cv_job_match.http_client import HttpResponse
 from cv_job_match.settings import Settings
@@ -39,6 +39,7 @@ sources:
       fields: {{title: name, url: link, city: town, description: text}}
 """
 VACANCY_KEY = VacancyKey("Alpha Corp", "v1")
+EMPTY_SUMMARY = "Daily tick done: 0 Scrape Runs, 0 alerts, 0 Assessments"
 
 
 def build_list_response(
@@ -103,7 +104,7 @@ async def test_run_tick_assesses_new_vacancy_and_notifies_from_threshold(
         notifier,
     )
     caplog.set_level(logging.INFO, logger="cv_job_match")
-    await app.run_tick()
+    await app.discovery.run_due()
     clock.now += timedelta(days=1)
 
     report = await app.run_tick()
@@ -120,13 +121,20 @@ async def test_run_tick_assesses_new_vacancy_and_notifies_from_threshold(
         f"Alpha Corp: Python Developer v1\nhttps://careers.alpha.example/jobs/v1\n"
         f"Score {score}, verdict: apply\nStrengths: Python\nGaps: Go\nExclusions: none"
     )
-    assert notifier.messages == ([expected] if is_sent else [])
+    low_scores = (
+        "Vacancies below the score threshold of 75\n\n"
+        "Python Developer v1\nVacancy ID: v1 · Source ID: alpha-backend\n"
+        "Score 74, verdict: apply\nGaps: Go"
+    )
+    summary = "Daily tick done: 1 Scrape Runs, 0 alerts, 1 Assessments"
+    assert notifier.messages == [expected if is_sent else low_scores, summary]
+    assert summary in caplog.messages
     buttons = (
         DecisionButton("Shortlist", "shortlisted", VACANCY_KEY, 1),
         DecisionButton("Mark applied", "applied", VACANCY_KEY, 1),
         DecisionButton("Dismiss", "dismissed", VACANCY_KEY, 1),
     )
-    assert notifier.buttons == ([buttons] if is_sent else [])
+    assert notifier.buttons == [buttons if is_sent else (), ()]
     assert f"Assessed Vacancy v1 of Alpha Corp: score {score}, verdict apply" in caplog.text
 
 
@@ -141,7 +149,7 @@ async def test_run_tick_never_assesses_baseline_vacancies(tmp_path: Path) -> Non
     assert report.assessments == ()
     assert repository.vacancies[("Alpha Corp", "v1")].assessment is None
     assert await app.evaluation.evaluate_vacancy(VACANCY_KEY) is None
-    assert notifier.messages == []
+    assert notifier.messages == ["Daily tick done: 1 Scrape Runs, 0 alerts, 0 Assessments"]
 
 
 async def test_run_tick_assesses_vacancy_saved_before_crash(tmp_path: Path) -> None:
@@ -180,13 +188,14 @@ async def test_run_tick_keeps_vacancy_waiting_after_failed_assessment_and_retrie
 
     assert failed.assessments == ()
     assert repository.vacancies[("Alpha Corp", "v1")].assessment is None
-    assert notifier.messages == []
+    assert notifier.messages == [EMPTY_SUMMARY]
     assert "Assessment of Vacancy v1 of Alpha Corp failed, it keeps waiting" in caplog.text
 
     retried = await app.run_tick()
 
     assert [assessment.result.score for assessment in retried.assessments] == [70]
-    assert len(notifier.messages) == 1
+    assert notifier.messages[1].startswith("Alpha Corp: Python Developer v1")
+    assert notifier.messages[2:] == ["Daily tick done: 0 Scrape Runs, 0 alerts, 1 Assessments"]
 
 
 @pytest.mark.parametrize(
@@ -215,9 +224,142 @@ async def test_run_tick_filters_out_mismatch_without_ai_call(
     assert stored.rejection is not None
     assert stored.rejection.reason == reason
     assert stored.rejection.profile_version == app.profile.snapshot.version
-    assert notifier.messages == []
+    assert notifier.messages == [f"{title} v1 — {reason}", EMPTY_SUMMARY]
+    assert notifier.buttons == [(), ()]
     assert next(llm.messages, None) is not None, "the AI answer must stay unrequested"
     assert await app.evaluation.evaluate_vacancy(VACANCY_KEY) is None
+
+
+@pytest.mark.parametrize("fail_prefilter", [False, True])
+async def test_tick_reports_new_prefilter_rejections_separately_from_low_scores(
+    tmp_path: Path, fail_prefilter: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    notifier = FakeNotifier(fail_on="Designer" if fail_prefilter else None)
+    new_list = build_json_response(
+        {
+            "items": [
+                {"id": "a", "name": "Designer", "town": "Example City"},
+                {"id": "b", "name": "Python Developer", "town": "Example City"},
+                {"id": "c", "name": "  ", "town": "Other Town"},
+            ]
+        }
+    )
+    app, _, clock = build_evaluation_app(
+        tmp_path,
+        build_fake_chat_model(build_assessment_message(score=40, verdict="skip")),
+        [build_list_response(), new_list],
+        notifier,
+    )
+    await discover_new_vacancy(app, clock)
+
+    report = await app.run_tick()
+    await app.run_tick()
+
+    assert [assessment.key.vacancy_id for assessment in report.assessments] == ["b"]
+    *rejections, low_scores, summary, next_summary = notifier.messages
+    if fail_prefilter:
+        assert rejections == []
+        assert "Could not send the Pre-filter report" in caplog.text
+    else:
+        assert rejections == [
+            "Designer — title has none of 'python', 'backend'\n\n"
+            "Untitled Vacancy — city 'Other Town' is not one of 'Example City'"
+        ]
+    assert low_scores.startswith("Vacancies below the score threshold of 60\n\nPython Developer")
+    assert summary == "Daily tick done: 0 Scrape Runs, 0 alerts, 1 Assessments"
+    assert next_summary == EMPTY_SUMMARY
+
+
+async def test_run_tick_splits_long_prefilter_report_between_entries(tmp_path: Path) -> None:
+    title = "D" * 2100
+    notifier = FakeNotifier()
+    app, _, clock = build_evaluation_app(
+        tmp_path,
+        build_fake_chat_model(),
+        [build_list_response(), build_list_response("v1", "v2", title=title)],
+        notifier,
+    )
+    await discover_new_vacancy(app, clock)
+
+    await app.run_tick()
+
+    assert notifier.messages == [
+        f"{title} v1 — title has none of 'python', 'backend'",
+        f"{title} v2 — title has none of 'python', 'backend'",
+        EMPTY_SUMMARY,
+    ]
+    assert notifier.documents == []
+
+
+@pytest.mark.parametrize(
+    ("fail_on", "sent_prefix", "error"),
+    [
+        ("Vacancies below", "Daily tick done", "Could not send the low score report"),
+        ("Daily tick done", "Vacancies below", "Could not send the daily tick summary"),
+    ],
+)
+async def test_tick_report_survives_notification_failure(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, fail_on: str, sent_prefix: str, error: str
+) -> None:
+    notifier = FakeNotifier(fail_on=fail_on)
+    app, _, clock = build_evaluation_app(
+        tmp_path,
+        build_fake_chat_model(build_assessment_message(score=40, verdict="skip")),
+        [build_list_response(), build_list_response("v1")],
+        notifier,
+    )
+    await discover_new_vacancy(app, clock)
+
+    report = await app.run_tick()
+
+    assert [assessment.key for assessment in report.assessments] == [VACANCY_KEY]
+    [sent] = notifier.messages
+    assert sent.startswith(sent_prefix)
+    assert error in caplog.text
+
+
+@pytest.mark.parametrize("fail_first", [False, True])
+async def test_run_tick_splits_long_list_between_vacancies(
+    tmp_path: Path, fail_first: bool
+) -> None:
+    gap = "A" * 2100
+    notifier = FakeNotifier(fail_on="Vacancy ID: v1" if fail_first else None)
+    app, _, clock = build_evaluation_app(
+        tmp_path,
+        build_fake_chat_model(
+            build_assessment_message(score=20, verdict="skip", gaps=[gap]),
+            build_assessment_message(score=30, verdict="skip", gaps=[gap]),
+        ),
+        [build_list_response(), build_list_response("v1", "v2")],
+        notifier,
+    )
+    await discover_new_vacancy(app, clock)
+
+    await app.run_tick()
+
+    assert notifier.documents == []
+    *parts, summary = notifier.messages
+    assert summary == "Daily tick done: 0 Scrape Runs, 0 alerts, 2 Assessments"
+    expected_ids = ["v2"] if fail_first else ["v1", "v2"]
+    for part, vacancy_id in zip(parts, expected_ids, strict=True):
+        assert len(part) <= 4096
+        assert (
+            f"Python Developer {vacancy_id}\nVacancy ID: {vacancy_id} · Source ID: alpha-backend"
+            in part
+        )
+        assert part.endswith(gap)
+
+
+@pytest.mark.parametrize(("length", "count"), [(4096, 1), (4097, 2), (8192, 2), (8193, 3)])
+def test_low_score_messages_preserve_an_oversized_entry(length: int, count: int) -> None:
+    heading = "Vacancies below the score threshold of 60\n\n"
+    entry = "Я" * (length - len(heading))
+
+    messages = build_report_messages([entry], heading.strip())
+
+    assert len(messages) == count
+    assert all(0 < len(message) <= 4096 for message in messages)
+    assert "".join(messages) == heading + entry
 
 
 def test_build_app_creates_chat_model_from_settings(tmp_path: Path) -> None:
