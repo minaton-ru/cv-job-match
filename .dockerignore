@@ -1,6 +1,8 @@
 # Private data and secrets: mounted or passed at run time, never baked into the image
 .env
 profile/
+resume.pdf
+resume-with-lines.pdf
 sources*.yaml
 
 .git/

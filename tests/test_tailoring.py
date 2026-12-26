@@ -94,6 +94,7 @@ async def test_shortlist_sends_application_pack(
     assert reply == "Vacancy v1 of Alpha Corp is now shortlisted."
     assert [request.url for request in http.requests] == [DETAIL_URL]
     assert [name for name, _ in notifier.documents] == ["resume.pdf", "resume.md"]
+    assert notifier.documents[0][1].startswith(b"%PDF-")
     assert notifier.documents[1][1] == RESUME.encode("utf-8")
     assert notifier.messages == [COVER_LETTER]
     assert repository.vacancies[("Alpha Corp", "v1")].application_pack == ApplicationPack(

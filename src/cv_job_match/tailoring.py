@@ -1,7 +1,6 @@
 """Tailoring: the Application Pack for a Shortlisted Vacancy, made in the background."""
 
 import asyncio
-import io
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -10,12 +9,9 @@ from typing import Protocol
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
-from markdown_pdf import MarkdownPdf, Section
 from pydantic import BaseModel, Field
 
 from cv_job_match.constants import (
-    RESUME_PAPER_SIZE,
-    RESUME_PDF_CSS,
     TAILORED_RESUME_MARKDOWN_NAME,
     TAILORED_RESUME_PDF_NAME,
     TAILORING_INSTRUCTIONS,
@@ -31,6 +27,7 @@ from cv_job_match.exceptions import (
     SourcesConfigError,
 )
 from cv_job_match.profile import ProfileSnapshot
+from cv_job_match.resume_pdf import render_resume_pdf
 from cv_job_match.utils.clock import Clock
 
 logger = logging.getLogger(__name__)
@@ -307,21 +304,3 @@ async def request_tailoring(
         logger.error("Chat model returned no Application Pack: %r", result)
         raise InvalidTailoringError(f"chat model returned no Application Pack: {result!r}")
     return result
-
-
-def render_resume_pdf(resume_markdown: str) -> bytes:
-    """Render the tailored resume to PDF with the fixed template.
-
-    Args:
-        resume_markdown: The tailored resume in Markdown.
-
-    Returns:
-        The PDF file's bytes.
-    """
-    pdf = MarkdownPdf(toc_level=0)
-    pdf.add_section(
-        Section(resume_markdown, toc=False, paper_size=RESUME_PAPER_SIZE), user_css=RESUME_PDF_CSS
-    )
-    buffer = io.BytesIO()
-    pdf.save_bytes(buffer)
-    return buffer.getvalue()

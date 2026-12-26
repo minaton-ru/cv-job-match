@@ -12,6 +12,10 @@ The project uses `uv` and Python 3.13.
 uv sync
 ```
 
+The Python package includes Liberation Sans 2.1.5 (regular, bold, italic and bold italic)
+under the [SIL Open Font License 1.1](src/cv_job_match/fonts/LICENSE). PDF rendering needs
+no system font installation.
+
 ## Configure
 
 Settings come from environment variables prefixed with `CV_JOB_MATCH_`, or from a `.env` file in
@@ -401,8 +405,11 @@ Vacancy's Tailoring is still running starts no second one.
    Source has no `detail` options, the description saved at discovery is used.
 2. Asks the chat model, with structured output, for the tailored resume in Markdown and the cover
    letter, in the Profile's `language`. The prompt allows it only to select, reorder and reword
-   facts from the master resume, never to add new ones.
-3. Renders the resume PDF from a fixed template: A4 paper and the CSS in `constants.py`.
+   facts from the master resume, never to add new ones. It also asks the model to omit images.
+3. Converts Markdown to HTML with `mistune.create_markdown()` and passes the HTML directly to
+   `fpdf2` to render an A4 PDF in memory. The template in `resume_pdf.py` embeds Liberation
+   Sans for Cyrillic and Latin text. It draws a thin gray line below each second-level
+   heading (`##`) and uses 1.5 line spacing for paragraphs and lists.
 
 The Candidate gets the Application Pack through the `Notifier`: `resume.pdf` and `resume.md` as
 files, then the cover letter as a plain text message. Its metadata (the Vacancy, the Profile
@@ -415,6 +422,19 @@ logged and stops that Tailoring.
 
 Tailoring needs a Tailoring repository. `App.tailoring.wait_for_background_tasks()` waits for
 every started Tailoring.
+
+To preview the master resume with the same template, run this from the project root.
+It writes a private, Git-ignored `resume.pdf` without calling the chat model or the bot.
+
+```sh
+uv run python - <<'PY'
+from pathlib import Path
+from cv_job_match.resume_pdf import render_resume_pdf
+
+resume = Path("profile/resume.md").read_text(encoding="utf-8")
+Path("resume.pdf").write_bytes(render_resume_pdf(resume))
+PY
+```
 
 ### Storage
 
@@ -547,7 +567,8 @@ uv run pytest -q -m postgres   # only the PostgreSQL contract tests
 | `src/cv_job_match/evaluation.py`     | `Evaluation` (`evaluate_waiting`, `evaluate_vacancy`), the Assessment schema, the repository and `Notifier` interfaces, and `DecisionButton` |
 | `src/cv_job_match/decisions.py`      | `Decisions` (status changes and recent Assessed Vacancies) and the `DecisionRepository` interface |
 | `src/cv_job_match/bot/handlers.py`   | `DecisionBot`, the chat handlers for buttons and `/list` |
-| `src/cv_job_match/tailoring.py`      | `Tailoring` (`start_tailoring`, `tailor_application`), the Application Pack metadata, the PDF template rendering and the `TailoringRepository` interface |
+| `src/cv_job_match/tailoring.py`      | `Tailoring` (`start_tailoring`, `tailor_application`), the Application Pack metadata and the `TailoringRepository` interface |
+| `src/cv_job_match/resume_pdf.py`     | `render_resume_pdf` and the A4 resume template |
 | `src/cv_job_match/prefilter.py`      | `find_prefilter_reason`, the Pre-filter keyword rules |
 | `src/cv_job_match/db/postgres.py`    | PostgreSQL repositories, `create_database_engine` and `migrate_database` |
 | `src/cv_job_match/db/schema.py`      | The PostgreSQL schema as SQLAlchemy tables        |

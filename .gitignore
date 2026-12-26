@@ -1,5 +1,7 @@
 # Private data: never commit
 profile/
+/resume.pdf
+/resume-with-lines.pdf
 sources*.yaml
 .env
 compose.override.yaml
