@@ -35,6 +35,7 @@ sources:
       url: '{LIST_URL}'
       items_path: items
       id_field: id
+      url_template: 'https://careers.alpha.example/jobs/{{id}}'
       fields: {{title: name, url: link, city: town, description: text}}
 """
 VACANCY_KEY = VacancyKey("Alpha Corp", "v1")
@@ -49,7 +50,7 @@ def build_list_response(
                 {
                     "id": vacancy_id,
                     "name": f"{title} {vacancy_id}",
-                    "link": f"https://careers.alpha.example/jobs/{vacancy_id}",
+                    "link": None,
                     "town": city,
                     "text": f"Text {vacancy_id}",
                 }
@@ -112,6 +113,9 @@ async def test_run_tick_assesses_new_vacancy_and_notifies_from_threshold(
     assert assessment.result.score == score
     assert assessment.profile_version == app.profile.snapshot.version
     assert repository.vacancies[("Alpha Corp", "v1")].assessment == assessment
+    assert repository.vacancies[("Alpha Corp", "v1")].fields["url"] == (
+        "https://careers.alpha.example/jobs/v1"
+    )
     expected = (
         f"Alpha Corp: Python Developer v1\nhttps://careers.alpha.example/jobs/v1\n"
         f"Score {score}, verdict: apply\nStrengths: Python\nGaps: Go\nExclusions: none"

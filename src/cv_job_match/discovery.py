@@ -33,8 +33,8 @@ class ListedVacancy:
 
     Attributes:
         vacancy_id: The site's own ID for the Vacancy.
-        fields: Mapped fields, such as ``title`` and ``url``. A field missing
-            from the item is ``None``.
+        fields: Mapped fields, such as ``title`` and ``url``. Missing values
+            are ``None`` unless a public link is supplied by the URL template.
     """
 
     vacancy_id: str

@@ -324,7 +324,8 @@ async def test_check_source_fills_id_into_description_url(tmp_path: Path) -> Non
 
 async def test_check_source_posts_description_body_with_vacancy_id(tmp_path: Path) -> None:
     text = build_sources_yaml(
-        f"{{url: '{LIST_URL}', items_path: data.items, id_field: id}}",
+        f"{{url: '{LIST_URL}', items_path: data.items, id_field: id, "
+        "url_template: 'https://public.example/jobs/{id}'}",
         f"{{url: '{DETAIL_URL}-details', method: POST, "
         "body: {job: {ref: '{id}', tags: ['{id}', 7]}, lang: en}, description_fields: [text]}",
     )
@@ -342,6 +343,8 @@ async def test_check_source_posts_description_body_with_vacancy_id(tmp_path: Pat
         body={"job": {"ref": "J-5", "tags": ["J-5", 7]}, "lang": "en"},
     )
     assert summary.previews[0].description == "Ship features."
+    assert summary.previews[0].url == "https://public.example/jobs/J-5"
+    assert len(http.requests) == 2
 
 
 async def test_check_source_without_detail_previews_without_description(tmp_path: Path) -> None:
@@ -442,6 +445,16 @@ async def test_check_source_rejects_technique_without_adapter(tmp_path: Path) ->
         (f"{{url: '{LIST_URL}', items_path: items}}", "", r"list\.id_field: Field required"),
         (f"{{url: '{LIST_URL}', items_path: items, id_field: '  '}}", "", r"list\.id_field: .*"),
         (
+            f"{{url: '{LIST_URL}', items_path: items, id_field: id, url_template: '  '}}",
+            "",
+            r"list\.url_template: must not be blank",
+        ),
+        (
+            f"{{url: '{LIST_URL}', items_path: items, id_field: id, url_template: '{LIST_URL}'}}",
+            "",
+            r"list: \{id\} must appear in url_template",
+        ),
+        (
             f"{{url: '{LIST_URL}', body: {{q: x}}, items_path: items, id_field: id}}",
             "",
             r"list: body needs method POST",
@@ -520,6 +533,8 @@ async def test_check_source_rejects_technique_without_adapter(tmp_path: Path) ->
         "no-items-path",
         "no-id-field",
         "blank-id-field",
+        "blank-url-template",
+        "url-template-without-id",
         "list-body-with-get",
         "unknown-method",
         "no-description",

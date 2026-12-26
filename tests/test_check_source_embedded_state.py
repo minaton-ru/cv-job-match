@@ -91,6 +91,29 @@ async def test_check_source_reads_embedded_state_list(
     assert len(http.requests) == 1
 
 
+async def test_check_source_fills_only_missing_embedded_links(tmp_path: Path) -> None:
+    text = build_sources_yaml(
+        f"{{url: '{LIST_URL}', script_selector: 'script#app-state', items_path: jobs, "
+        "id_field: ref, fields: {url: link}, url_template: 'https://public.example/jobs/{id}'}"
+    )
+    jobs = [
+        {"ref": 1, "link": " https://public.example/custom "},
+        {"ref": 2},
+        {"ref": " 3 ", "link": "  "},
+    ]
+    page = build_state_page({"jobs": jobs})
+    app, http = build_checked_app(tmp_path, {LIST_URL: build_html_response(page)}, text)
+
+    summary = await app.discovery.check_source("gamma-state")
+
+    assert [preview.url for preview in summary.previews] == [
+        "https://public.example/custom",
+        "https://public.example/jobs/2",
+        "https://public.example/jobs/3",
+    ]
+    assert len(http.requests) == 1
+
+
 async def test_check_source_counts_empty_embedded_state_list(tmp_path: Path) -> None:
     page = build_state_page({"props": {"jobs": []}})
     app, _ = build_checked_app(tmp_path, {LIST_URL: build_html_response(page)})
