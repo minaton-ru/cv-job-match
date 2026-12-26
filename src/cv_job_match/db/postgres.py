@@ -238,7 +238,7 @@ class PostgresRepository:
             rows = (await connection.execute(select_waiting_vacancies())).all()
         logger.debug("Loaded %d waiting Vacancies", len(rows))
         return [
-            WaitingVacancy(VacancyKey(row.name, row.site_id), row.fields, row.description)
+            WaitingVacancy(VacancyKey(row.name, row.site_id), row.fields, row.description, row.id)
             for row in rows
         ]
 
@@ -254,7 +254,7 @@ class PostgresRepository:
         statement = select_waiting_vacancies().where(*match_vacancy_key(key))
         async with self.engine.connect() as connection:
             row = (await connection.execute(statement)).first()
-        return None if row is None else WaitingVacancy(key, row.fields, row.description)
+        return None if row is None else WaitingVacancy(key, row.fields, row.description, row.id)
 
     async def save_assessment(self, assessment: Assessment) -> None:
         """Save an Assessment, so its Vacancy no longer waits.
@@ -291,6 +291,20 @@ class PostgresRepository:
             filtered_at=rejection.filtered_at,
         )
         logger.debug("Saved Pre-filter rejection of Vacancy %s", rejection.key)
+
+    async def load_vacancy_key(self, record_id: int) -> VacancyKey | None:
+        """Resolve a compact button reference to a Vacancy.
+
+        Args:
+            record_id: The Vacancy's row ID.
+
+        Returns:
+            The Company and site ID, or ``None`` for a missing Vacancy.
+        """
+        statement = select_vacancies().where(vacancy_table.c.id == record_id)
+        async with self.engine.connect() as connection:
+            row = (await connection.execute(statement)).first()
+        return None if row is None else VacancyKey(row.name, row.site_id)
 
     async def load_status(self, key: VacancyKey) -> VacancyStatus | None:
         """Load the status of one Vacancy.
@@ -446,7 +460,7 @@ def select_waiting_vacancies() -> Select:
     """
     vacancy = vacancy_table.c
     return (
-        select_vacancies(vacancy.fields, vacancy.description)
+        select_vacancies(vacancy.id, vacancy.fields, vacancy.description)
         .outerjoin(assessment_table, assessment_table.c.vacancy_id == vacancy.id)
         .outerjoin(prefilter_rejection_table, prefilter_rejection_table.c.vacancy_id == vacancy.id)
         .where(

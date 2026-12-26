@@ -122,9 +122,9 @@ async def test_run_tick_assesses_new_vacancy_and_notifies_from_threshold(
     )
     assert notifier.messages == ([expected] if is_sent else [])
     buttons = (
-        DecisionButton("Shortlist", "shortlisted", VACANCY_KEY),
-        DecisionButton("Mark applied", "applied", VACANCY_KEY),
-        DecisionButton("Dismiss", "dismissed", VACANCY_KEY),
+        DecisionButton("Shortlist", "shortlisted", VACANCY_KEY, 1),
+        DecisionButton("Mark applied", "applied", VACANCY_KEY, 1),
+        DecisionButton("Dismiss", "dismissed", VACANCY_KEY, 1),
     )
     assert notifier.buttons == ([buttons] if is_sent else [])
     assert f"Assessed Vacancy v1 of Alpha Corp: score {score}, verdict apply" in caplog.text

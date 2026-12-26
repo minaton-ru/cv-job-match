@@ -223,6 +223,10 @@ async def test_vacancy_identity_is_company_plus_site_id(empty_repositories: Repo
         VacancyKey(ALPHA, "v1"),
         VacancyKey(BETA, "v1"),
     }
+    for vacancy in waiting:
+        assert vacancy.record_id is not None
+        assert await empty_repositories.decision.load_vacancy_key(vacancy.record_id) == vacancy.key
+    assert await empty_repositories.decision.load_vacancy_key(999) is None
 
 
 async def test_waiting_vacancies_exclude_baseline_closed_evaluated_and_decided(
@@ -250,8 +254,8 @@ async def test_waiting_vacancies_exclude_baseline_closed_evaluated_and_decided(
     waiting = await empty_repositories.evaluation.load_waiting_vacancies()
 
     assert waiting == [
-        WaitingVacancy(VacancyKey(ALPHA, "v1"), {"title": "Title v1"}, "About v1"),
-        WaitingVacancy(VacancyKey(ALPHA, "v6"), {"title": "Title v6"}, "About v6"),
+        WaitingVacancy(VacancyKey(ALPHA, "v1"), {"title": "Title v1"}, "About v1", 2),
+        WaitingVacancy(VacancyKey(ALPHA, "v6"), {"title": "Title v6"}, "About v6", 7),
     ]
     assert (
         await empty_repositories.evaluation.load_waiting_vacancy(VacancyKey(ALPHA, "v1"))

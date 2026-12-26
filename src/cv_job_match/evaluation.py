@@ -50,11 +50,13 @@ class WaitingVacancy:
         key: Identity of the Vacancy.
         fields: The latest known list fields, such as ``title`` and ``url``.
         description: The full description, or ``None`` when the Source has none.
+        record_id: Stored row ID for buttons that cannot fit the site's ID.
     """
 
     key: VacancyKey
     fields: Mapping[str, str | None]
     description: str | None
+    record_id: int | None = None
 
 
 class AssessmentResult(BaseModel):
@@ -158,11 +160,13 @@ class DecisionButton:
         label: The button text.
         decision: The status the button moves the Vacancy to.
         key: Identity of the Vacancy.
+        record_id: Optional compact reference to the stored Vacancy.
     """
 
     label: str
     decision: Decision
     key: VacancyKey
+    record_id: int | None = None
 
 
 class Notifier(Protocol):
@@ -337,7 +341,8 @@ async def send_assessment_message(
     key = vacancy.key
     try:
         await notifier.send_message(
-            format_assessment_message(vacancy, result), build_decision_buttons(key)
+            format_assessment_message(vacancy, result),
+            build_decision_buttons(key, vacancy.record_id),
         )
     except Exception as error:
         logger.error(
@@ -442,17 +447,21 @@ def format_assessment_message(vacancy: WaitingVacancy, result: AssessmentResult)
     )
 
 
-def build_decision_buttons(key: VacancyKey) -> tuple[DecisionButton, ...]:
+def build_decision_buttons(
+    key: VacancyKey, record_id: int | None = None
+) -> tuple[DecisionButton, ...]:
     """Build the buttons to shortlist, mark as applied and dismiss a Vacancy.
 
     Args:
         key: Identity of the Vacancy.
+        record_id: Optional compact reference to the stored Vacancy.
 
     Returns:
         One button per decision.
     """
     return tuple(
-        DecisionButton(label, decision, key) for decision, label in DECISION_BUTTON_LABELS.items()
+        DecisionButton(label, decision, key, record_id)
+        for decision, label in DECISION_BUTTON_LABELS.items()
     )
 
 

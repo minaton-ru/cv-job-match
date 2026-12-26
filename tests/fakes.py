@@ -192,8 +192,8 @@ class FakeDiscoveryRepository:
         """
         await asyncio.sleep(0)
         return [
-            WaitingVacancy(VacancyKey(*key), dict(stored.fields), stored.record.description)
-            for key, stored in self.vacancies.items()
+            WaitingVacancy(VacancyKey(*key), dict(stored.fields), stored.record.description, index)
+            for index, (key, stored) in enumerate(self.vacancies.items(), start=1)
             if not stored.record.is_baseline
             and not stored.is_closed
             and stored.assessment is None
@@ -230,6 +230,20 @@ class FakeDiscoveryRepository:
         """
         await asyncio.sleep(0)
         self.find_stored_vacancy(rejection.key).rejection = rejection
+
+    async def load_vacancy_key(self, record_id: int) -> VacancyKey | None:
+        """Resolve a row ID using the insertion order of the stored Vacancies.
+
+        Args:
+            record_id: The Vacancy's one-based row ID.
+
+        Returns:
+            The Vacancy key, or ``None`` for a missing Vacancy.
+        """
+        await asyncio.sleep(0)
+        if not 1 <= record_id <= len(self.vacancies):
+            return None
+        return VacancyKey(*list(self.vacancies)[record_id - 1])
 
     async def load_status(self, key: VacancyKey) -> VacancyStatus | None:
         """Return the status of one Vacancy.
