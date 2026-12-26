@@ -57,6 +57,22 @@ A Source with `extra_ca: true` is fetched with the default CA bundle plus the ro
 from `CV_JOB_MATCH_EXTRA_CA_PATH`. Certificate checks are never turned off. If the variable is
 not set, a warning is logged and those hosts use the default bundle only.
 
+### Public Vacancy links
+
+All three techniques support an optional `list.url_template`. Set it to the full public
+Vacancy URL with `{id}` where the site's ID belongs. For example, with `id_field: ref`
+and a template ending in `/jobs/{id}`, an item with `ref: 42` gets a link ending in
+`/jobs/42`. The adapter inserts the ID verbatim after trimming whitespace and applying
+any HTML extraction pattern.
+
+A nonblank link read through `list.fields.url` takes precedence. Otherwise the adapter
+saves the generated link in `fields.url` for previews and notifications. If the ID is
+already a path starting with a slash, omit the relative `url` mapping and place `{id}`
+immediately after the host. Without a template, mapped values stay unchanged.
+
+Generating a link makes no HTTP requests. The `detail` settings can use a different
+URL or a POST body to fetch the description.
+
 ### `json_endpoint` options
 
 Requests are GET by default. With `method: POST`, an optional `body` is sent as JSON; a `body`

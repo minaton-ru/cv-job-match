@@ -12,6 +12,7 @@ from cv_job_match.adapters.common import (
     PageDetailOptions,
     PageRequestOptions,
     RequiredCssSelector,
+    VacancyLinkOptions,
     fail_source_fetch,
     fetch_html_page,
     normalize_field_value,
@@ -84,7 +85,7 @@ class SelectedValue(BaseModel):
         return {"selector": data} if isinstance(data, str) else data
 
 
-class HtmlListOptions(PageRequestOptions):
+class HtmlListOptions(PageRequestOptions, VacancyLinkOptions):
     """How to fetch and read a Source's HTML list.
 
     Attributes:
@@ -216,7 +217,7 @@ def read_html_vacancy(source: SourceConfig, options: HtmlListOptions, item: Tag)
             source, f"list item has no ID at {describe_selected_value(options.id_field)}"
         )
     fields = {name: read_selected_value(item, value) for name, value in options.fields.items()}
-    return ListedVacancy(vacancy_id=vacancy_id, fields=fields)
+    return options.build_listed_vacancy(vacancy_id, fields)
 
 
 def read_selected_value(item: Tag, selected: SelectedValue) -> str | None:

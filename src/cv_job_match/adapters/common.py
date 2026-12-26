@@ -121,7 +121,50 @@ class PageDetailOptions(PageRequestOptions):
         )
 
 
-class JsonItemsOptions(BaseModel):
+class VacancyLinkOptions(BaseModel):
+    """Public Vacancy links shared by all list adapters.
+
+    Attributes:
+        url_template: Optional public URL containing the site's Vacancy ID placeholder.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    url_template: RequiredText | None = None
+
+    @model_validator(mode="after")
+    def check_url_template(self) -> Self:
+        """Check that the public link depends on the Vacancy.
+
+        Returns:
+            The options unchanged.
+
+        Raises:
+            ValueError: If the template lacks the ID placeholder.
+        """
+        if self.url_template is not None and "{id}" not in self.url_template:
+            logger.debug("Rejected url_template without {id}: %s", self.url_template)
+            raise ValueError("{id} must appear in url_template")
+        return self
+
+    def build_listed_vacancy(
+        self, vacancy_id: str, fields: dict[str, str | None]
+    ) -> ListedVacancy:
+        """Supply a public link when the list item has none.
+
+        Args:
+            vacancy_id: The normalized ID extracted from the list item.
+            fields: The item's freshly extracted, normalized fields.
+
+        Returns:
+            The listed Vacancy with its mapped or generated public link, if available.
+        """
+        if self.url_template is not None and not fields.get("url"):
+            fields["url"] = fill_vacancy_id(self.url_template, vacancy_id)
+        return ListedVacancy(vacancy_id=vacancy_id, fields=fields)
+
+
+class JsonItemsOptions(VacancyLinkOptions):
     """Where the items of a list are inside parsed JSON.
 
     Attributes:
@@ -129,8 +172,6 @@ class JsonItemsOptions(BaseModel):
         id_field: Dotted path, inside an item, to the site's own ID.
         fields: Field name to dotted path inside an item, such as ``title``.
     """
-
-    model_config = ConfigDict(frozen=True)
 
     items_path: str
     id_field: RequiredText
@@ -256,7 +297,7 @@ def read_listed_vacancy(
         name: normalize_field_value(read_json_path(item, path))
         for name, path in options.fields.items()
     }
-    return ListedVacancy(vacancy_id=vacancy_id, fields=fields)
+    return options.build_listed_vacancy(vacancy_id, fields)
 
 
 def normalize_field_value(value: object) -> str | None:

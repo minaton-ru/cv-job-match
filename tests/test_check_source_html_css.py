@@ -70,6 +70,22 @@ async def test_check_source_reads_html_css_list(tmp_path: Path) -> None:
     assert len(http.requests) == 1
 
 
+async def test_check_source_builds_public_link_from_relative_path(tmp_path: Path) -> None:
+    text = build_sources_yaml(
+        f"{{url: '{LIST_URL}', list_selector: ul.jobs, item_selector: li.job, "
+        "id_field: {selector: a, attribute: href}, url_template: 'https://public.example{id}'}"
+    )
+    page = build_list_page(build_job_item("B-1", "Engineer"))
+    app, http = build_checked_app(tmp_path, {LIST_URL: build_html_response(page)}, text)
+
+    summary = await app.discovery.check_source("beta-html")
+
+    [preview] = summary.previews
+    assert preview.vacancy_id == "/jobs/B-1"
+    assert preview.url == "https://public.example/jobs/B-1"
+    assert len(http.requests) == 1
+
+
 async def test_check_source_reads_html_css_id_from_item_itself(tmp_path: Path) -> None:
     text = build_sources_yaml(
         f"{{url: '{LIST_URL}', list_selector: '#jobs', item_selector: article, "
@@ -88,6 +104,7 @@ async def test_check_source_reads_html_css_id_from_item_itself(tmp_path: Path) -
 PATTERN_LIST_BLOCK = (
     f"{{url: '{LIST_URL}', list_selector: ul.jobs, item_selector: li.job, "
     "id_field: {selector: a, attribute: href, pattern: '/jobs/([^/]+)/?$'}, "
+    "url_template: 'https://public.example/roles/{id}/', "
     "fields: {title: {selector: h3, pattern: '^(.*?) \\('}}}"
 )
 
@@ -114,6 +131,10 @@ async def test_check_source_cuts_html_css_values_with_pattern(tmp_path: Path) ->
         ("B-2", None),
     ]
     assert http.requests[1].url == f"{DETAIL_URL}/B-1/"
+    assert [preview.url for preview in summary.previews] == [
+        "https://public.example/roles/B-1/",
+        "https://public.example/roles/B-2/",
+    ]
 
 
 async def test_check_source_reports_html_css_id_not_matching_pattern(tmp_path: Path) -> None:
