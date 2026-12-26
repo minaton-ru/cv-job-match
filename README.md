@@ -349,6 +349,9 @@ on a chat library: `handle_button(chat_id, decision, key)` for a Vacancy button 
 `handle_list_command(chat_id)` for `/list`. Each returns the reply text, or `None` for an update
 from any chat other than `CV_JOB_MATCH_TELEGRAM_CHAT_ID`, which is ignored and logged.
 
+The message includes the public Vacancy link in the text when available. Telegram shows
+**Shortlist**, **Mark applied** and **Dismiss** in one row below the message.
+
 Buttons delegate to `App.decisions` (`shortlist_vacancy`, `mark_applied`, `dismiss_vacancy`).
 Only these status changes are allowed: new to shortlisted, applied or dismissed, and shortlisted
 to applied or dismissed. Shortlisting a Shortlisted Vacancy again is allowed, keeps its status and
@@ -365,8 +368,9 @@ its score, verdict and status, or says there are none yet.
 Decisions need a Decision repository. In Telegram, the handlers are wired to `/list` and to the
 Vacancy buttons by `create_dispatcher` in `src/cv_job_match/bot/telegram.py`. Telegram allows only
 64 bytes of button data, so a button names the Vacancy's Company by the id of the Company's first
-Source in the config. A button whose Source has since been removed from the config replies that
-it is no longer known.
+Source in the config. When the site's ID is too long or contains the button data separator,
+the bot uses the stored Vacancy's row ID and checks its Company when the button is pressed.
+Buttons for removed Sources or stale references cannot change a Vacancy's status.
 
 ### Tailoring
 

@@ -36,6 +36,17 @@ class AssessedVacancy:
 class DecisionRepository(Protocol):
     """Storage of the Candidate's decisions about Vacancies."""
 
+    async def load_vacancy_key(self, record_id: int) -> VacancyKey | None:
+        """Resolve a compact button reference to a Vacancy.
+
+        Args:
+            record_id: The Vacancy's row ID.
+
+        Returns:
+            The Company and site ID, or ``None`` for a missing Vacancy.
+        """
+        ...
+
     async def load_status(self, key: VacancyKey) -> VacancyStatus | None:
         """Load the status of one Vacancy.
 
@@ -78,6 +89,17 @@ class Decisions:
             repository: Storage of the Candidate's decisions, if any.
         """
         self.repository = repository
+
+    async def resolve_vacancy_key(self, record_id: int) -> VacancyKey | None:
+        """Find the original Vacancy for a compact decision button.
+
+        Args:
+            record_id: The Vacancy's row ID from the button.
+
+        Returns:
+            The Vacancy key, or ``None`` when the record no longer exists.
+        """
+        return await self.require_repository().load_vacancy_key(record_id)
 
     async def shortlist_vacancy(self, key: VacancyKey) -> None:
         """Mark a Vacancy as shortlisted for Tailoring.

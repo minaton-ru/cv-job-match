@@ -43,6 +43,14 @@ class VacancyCallback(CallbackData, prefix=VACANCY_CALLBACK_PREFIX):
     vacancy_id: str
 
 
+class StoredVacancyCallback(CallbackData, prefix="r"):
+    """Compact decision data for site IDs that cannot fit in a VacancyCallback."""
+
+    decision: Decision
+    source_id: str
+    record_id: int
+
+
 class TelegramBot(Protocol):
     """The part of ``aiogram.Bot`` the notifier uses."""
 
@@ -121,16 +129,26 @@ class TelegramNotifier:
             button: The button.
 
         Returns:
-            The packed ``VacancyCallback``.
+            The packed site ID or a compact reference to the stored Vacancy.
 
         Raises:
             UnknownSourceError: If the button's Company has no Source in the config.
             ValueError: If the data does not fit into Telegram's limit.
         """
         source_id = find_company_source_id(self.sources, button.key.company)
-        return VacancyCallback(
+        callback = VacancyCallback(
             decision=button.decision, source_id=source_id, vacancy_id=button.key.vacancy_id
-        ).pack()
+        )
+        try:
+            return callback.pack()
+        except ValueError:
+            if button.record_id is None:
+                logger.error("Cannot pack Vacancy button without a stored ID for %s", source_id)
+                raise
+            logger.debug("Using stored Vacancy %d for Source %s", button.record_id, source_id)
+            return StoredVacancyCallback(
+                decision=button.decision, source_id=source_id, record_id=button.record_id
+            ).pack()
 
 
 def find_company_source_id(sources: SourcesConfig, company: str) -> str:
@@ -154,20 +172,27 @@ def find_company_source_id(sources: SourcesConfig, company: str) -> str:
 
 
 def parse_vacancy_callback(
-    callback: VacancyCallback, sources: SourcesConfig
+    callback: VacancyCallback | StoredVacancyCallback,
+    sources: SourcesConfig,
+    stored_key: VacancyKey | None = None,
 ) -> tuple[Decision, VacancyKey] | None:
     """Read the decision and the Vacancy of a pressed button.
 
     Args:
         callback: The unpacked button data.
         sources: The Sources config.
+        stored_key: The key looked up for a compact callback, if any.
 
     Returns:
-        The decision and the Vacancy, or ``None`` when the button's Source is
-        no longer in the config.
+        The decision and the Vacancy, or ``None`` for a stale reference.
     """
     for source in sources.sources:
         if source.id == callback.source_id:
+            if isinstance(callback, StoredVacancyCallback):
+                if stored_key is None or stored_key.company != source.company:
+                    logger.warning("Stale Vacancy button for record %d", callback.record_id)
+                    return None
+                return callback.decision, stored_key
             return callback.decision, VacancyKey(source.company, callback.vacancy_id)
     logger.warning("Button of unknown Source %r", callback.source_id)
     return None
@@ -220,16 +245,22 @@ def create_dispatcher(handlers: DecisionBot, sources: SourcesConfig) -> Dispatch
         if reply is not None:
             await message.answer(reply)
 
+    @dispatcher.callback_query(StoredVacancyCallback.filter())
     @dispatcher.callback_query(VacancyCallback.filter())
     async def answer_vacancy_button(
-        query: CallbackQuery, callback_data: VacancyCallback, bot: Bot
+        query: CallbackQuery, callback_data: VacancyCallback | StoredVacancyCallback, bot: Bot
     ) -> None:
         """Apply a pressed Vacancy button and reply in the configured chat."""
         await query.answer()
         chat_id = query.message.chat.id if query.message else query.from_user.id
-        parsed = parse_vacancy_callback(callback_data, sources)
+        if not handlers.is_configured_chat(chat_id):
+            return
+        stored_key = None
+        if isinstance(callback_data, StoredVacancyCallback):
+            stored_key = await handlers.decisions.resolve_vacancy_key(callback_data.record_id)
+        parsed = parse_vacancy_callback(callback_data, sources, stored_key)
         if parsed is None:
-            reply = UNKNOWN_BUTTON_REPLY if handlers.is_configured_chat(chat_id) else None
+            reply = UNKNOWN_BUTTON_REPLY
         else:
             reply = await handlers.handle_button(chat_id, *parsed)
         if reply is not None:
