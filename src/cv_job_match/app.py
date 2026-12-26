@@ -93,7 +93,7 @@ class App:
         clock: Source of the current time.
         discovery: Checks Sources for Vacancies.
         profile: The Candidate Profile loaded at startup.
-        evaluation: Assesses waiting Vacancies and sends good matches.
+        evaluation: Reports Pre-filter rejections and Assessment results.
         decisions: Moves Vacancies along the statuses the Candidate chooses.
         tailoring: Makes Application Packs for Shortlisted Vacancies.
         bot: Handlers for the Candidate's chat.
@@ -119,7 +119,8 @@ class App:
         Every Suspect Scrape Run sends the Candidate an alert. A failed alert is
         logged and does not stop the tick. Evaluation reads the waiting
         Vacancies from the repository, so a Vacancy saved before a crash is
-        assessed on the next tick.
+        assessed on the next tick. Send the logged summary even on an empty
+        tick. A failed notification does not change the report.
 
         Returns:
             The Scrape Runs, the number of alerts sent and the Assessments of this tick.
@@ -135,12 +136,15 @@ class App:
         discovery = await self.discovery.run_due()
         alert_count = await send_suspect_run_alerts(notifier, discovery)
         assessments = await self.evaluation.evaluate_waiting()
-        logger.info(
-            "Daily tick done: %d Scrape Runs, %d alerts, %d Assessments",
-            len(discovery.runs),
-            alert_count,
-            len(assessments),
+        summary = (
+            f"Daily tick done: {len(discovery.runs)} Scrape Runs, "
+            f"{alert_count} alerts, {len(assessments)} Assessments"
         )
+        logger.info("%s", summary)
+        try:
+            await notifier.send_message(summary)
+        except Exception:
+            logger.exception("Could not send the daily tick summary")
         return TickReport(discovery, alert_count, tuple(assessments))
 
     def require_notifier(self) -> Notifier:

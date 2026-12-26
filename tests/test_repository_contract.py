@@ -254,8 +254,12 @@ async def test_waiting_vacancies_exclude_baseline_closed_evaluated_and_decided(
     waiting = await empty_repositories.evaluation.load_waiting_vacancies()
 
     assert waiting == [
-        WaitingVacancy(VacancyKey(ALPHA, "v1"), {"title": "Title v1"}, "About v1", 2),
-        WaitingVacancy(VacancyKey(ALPHA, "v6"), {"title": "Title v6"}, "About v6", 7),
+        WaitingVacancy(
+            VacancyKey(ALPHA, "v1"), "alpha-backend", {"title": "Title v1"}, "About v1", 2
+        ),
+        WaitingVacancy(
+            VacancyKey(ALPHA, "v6"), "alpha-backend", {"title": "Title v6"}, "About v6", 7
+        ),
     ]
     assert (
         await empty_repositories.evaluation.load_waiting_vacancy(VacancyKey(ALPHA, "v1"))

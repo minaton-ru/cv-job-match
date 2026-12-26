@@ -238,7 +238,13 @@ class PostgresRepository:
             rows = (await connection.execute(select_waiting_vacancies())).all()
         logger.debug("Loaded %d waiting Vacancies", len(rows))
         return [
-            WaitingVacancy(VacancyKey(row.name, row.site_id), row.fields, row.description, row.id)
+            WaitingVacancy(
+                VacancyKey(row.name, row.site_id),
+                row.source_id,
+                row.fields,
+                row.description,
+                row.id,
+            )
             for row in rows
         ]
 
@@ -254,7 +260,9 @@ class PostgresRepository:
         statement = select_waiting_vacancies().where(*match_vacancy_key(key))
         async with self.engine.connect() as connection:
             row = (await connection.execute(statement)).first()
-        return None if row is None else WaitingVacancy(key, row.fields, row.description, row.id)
+        if row is None:
+            return None
+        return WaitingVacancy(key, row.source_id, row.fields, row.description, row.id)
 
     async def save_assessment(self, assessment: Assessment) -> None:
         """Save an Assessment, so its Vacancy no longer waits.
@@ -460,7 +468,7 @@ def select_waiting_vacancies() -> Select:
     """
     vacancy = vacancy_table.c
     return (
-        select_vacancies(vacancy.id, vacancy.fields, vacancy.description)
+        select_vacancies(vacancy.id, vacancy.source_id, vacancy.fields, vacancy.description)
         .outerjoin(assessment_table, assessment_table.c.vacancy_id == vacancy.id)
         .outerjoin(prefilter_rejection_table, prefilter_rejection_table.c.vacancy_id == vacancy.id)
         .where(
