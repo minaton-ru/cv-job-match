@@ -372,11 +372,12 @@ def format_low_score_entry(vacancy: WaitingVacancy, result: AssessmentResult) ->
         result: Its Assessment result.
 
     Returns:
-        The title, IDs, score, verdict and any exclusions and gaps.
+        The title, link or IDs, score, verdict and any exclusions and gaps.
     """
+    url = (vacancy.fields.get("url") or "").strip()
     lines = [
         get_vacancy_title(vacancy),
-        f"Vacancy ID: {vacancy.key.vacancy_id} · Source ID: {vacancy.source_id}",
+        url or f"Vacancy ID: {vacancy.key.vacancy_id} · Source ID: {vacancy.source_id}",
         f"Score {result.score}, verdict: {result.verdict}",
     ]
     if result.exclusions:
