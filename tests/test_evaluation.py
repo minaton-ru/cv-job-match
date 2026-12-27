@@ -123,7 +123,7 @@ async def test_run_tick_assesses_new_vacancy_and_notifies_from_threshold(
     )
     low_scores = (
         "Vacancies below the score threshold of 75\n\n"
-        "Python Developer v1\nVacancy ID: v1 · Source ID: alpha-backend\n"
+        "Python Developer v1\nhttps://careers.alpha.example/jobs/v1\n"
         "Score 74, verdict: apply\nGaps: Go"
     )
     summary = "Daily tick done: 1 Scrape Runs, 0 alerts, 1 Assessments"
@@ -323,7 +323,7 @@ async def test_run_tick_splits_long_list_between_vacancies(
     tmp_path: Path, fail_first: bool
 ) -> None:
     gap = "A" * 2100
-    notifier = FakeNotifier(fail_on="Vacancy ID: v1" if fail_first else None)
+    notifier = FakeNotifier(fail_on="/jobs/v1" if fail_first else None)
     app, _, clock = build_evaluation_app(
         tmp_path,
         build_fake_chat_model(
@@ -344,7 +344,7 @@ async def test_run_tick_splits_long_list_between_vacancies(
     for part, vacancy_id in zip(parts, expected_ids, strict=True):
         assert len(part) <= 4096
         assert (
-            f"Python Developer {vacancy_id}\nVacancy ID: {vacancy_id} · Source ID: alpha-backend"
+            f"Python Developer {vacancy_id}\nhttps://careers.alpha.example/jobs/{vacancy_id}"
             in part
         )
         assert part.endswith(gap)

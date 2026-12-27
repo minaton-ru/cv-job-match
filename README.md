@@ -338,8 +338,9 @@ Assessment is saved before the message is sent, so a failed send is logged as an
 retried, and does not stop the tick.
 
 If any Vacancies scored below `score_threshold`, the Candidate gets one list for that tick.
-Each entry shows the title, the site's Vacancy ID, the original Source ID, the score, the
-verdict and any exclusions or gaps the model reported. The threshold appears at the top.
+Each entry shows the title, the Vacancy link, the score, the verdict and any exclusions or
+gaps the model reported. If the link is missing, the entry shows the Vacancy ID and original
+Source ID instead. The threshold appears at the top.
 The score determines which Vacancies appear in the list, regardless of verdict. Pre-filter
 rejections and failed Assessment attempts are excluded. If either list exceeds Telegram's
 4,096-character limit, the bot splits it into two text messages, using more only when
